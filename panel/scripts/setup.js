@@ -17,6 +17,19 @@ const askHidden = (q) => new Promise((resolve) => {
 
 const c = config();
 console.log('\n=== Panneau VPS Orion : configuration ===\n');
+
+// Mode test : aucun mot de passe (déconseillé dès qu'il y a quelque chose d'important sur le VPS)
+if (process.argv.includes('--sans-mot-de-passe')) {
+  const appsMeta = { ...c.apps };
+  try {
+    const out = execFileSync('pm2', ['jlist']).toString();
+    for (const p of JSON.parse(out.slice(out.indexOf('[')))) if (!appsMeta[p.name]) appsMeta[p.name] = { label: p.name, url: '', deploy: '', group: 'Autres' };
+  } catch { /* pm2 absent */ }
+  saveConfig({ ...c, apps: appsMeta, auth: { ...c.auth, disabled: true } });
+  console.log('⚠ Mode test activé : pas de mot de passe. Relance « npm run setup » pour remettre la connexion.\n✓ Lance-le : pm2 start ecosystem.config.cjs && pm2 save\n');
+  process.exit(0);
+}
+
 const user = (await ask(`Identifiant [${c.auth.user}] : `)).trim() || c.auth.user;
 let pass = '';
 while (pass.length < 12) {
@@ -47,6 +60,6 @@ try {
 } catch { console.log('\n(pm2 introuvable : les applications seront ajoutées plus tard.)'); }
 
 const webhook = (await ask('\nWebhook Discord pour les alertes (Entrée pour plus tard) : ')).trim();
-saveConfig({ ...c, apps: appsMeta, auth: { user, ...hashPassword(pass), totp: secret }, alerts: { ...c.alerts, webhook: webhook || c.alerts.webhook } });
+saveConfig({ ...c, apps: appsMeta, auth: { user, ...hashPassword(pass), totp: secret, disabled: false }, alerts: { ...c.alerts, webhook: webhook || c.alerts.webhook } });
 console.log('\n✓ Panneau configuré. Lance-le : pm2 start ecosystem.config.cjs && pm2 save\n');
 rl.close();

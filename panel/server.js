@@ -17,7 +17,7 @@ import { events, history, send, startMonitor } from './src/monitor.js';
 const run = promisify(execFile);
 const PUBLIC = new URL('./public/', import.meta.url).pathname;
 const c0 = config();
-if (!c0.auth.hash) { console.error('Panneau non configuré : lance d’abord « npm run setup ».'); process.exit(1); }
+if (!c0.auth.hash && !c0.auth.disabled) { console.error('Panneau non configuré : lance d’abord « npm run setup ».'); process.exit(1); }
 
 const app = Fastify({ trustProxy: '127.0.0.1', bodyLimit: 1024 * 1024 });
 app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: 100 * 1024 * 1024 }, (req, body, done) => done(null, body));
@@ -64,7 +64,7 @@ app.post('/api/logout', async (req, reply) => {
   reply.header('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
   return { ok: true };
 });
-app.get('/api/me', async () => ({ user: config().auth.user, twofa: !!config().auth.totp }));
+app.get('/api/me', async () => ({ user: config().auth.user, twofa: !!config().auth.totp, open: !!config().auth.disabled }));
 
 // ---------- Vue d'ensemble ----------
 app.get('/api/overview', async (req, reply) => {

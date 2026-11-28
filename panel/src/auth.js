@@ -73,6 +73,7 @@ export function login({ user, password, code }, ip) {
   return { token };
 }
 export function check(token) {
+  if (config().auth.disabled) return true; // mode test sans mot de passe (npm run setup -- --sans-mot-de-passe)
   const s = token && sessions.get(token);
   if (!s || s.until < Date.now()) { if (s) sessions.delete(token); return false; }
   s.until = Date.now() + SESSION_MS; // prolongée tant que tu l'utilises

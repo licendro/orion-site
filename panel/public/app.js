@@ -56,7 +56,7 @@ function layout(active, inner) {
     <aside class="side"><div class="brand"><img src="/assets/icon.svg" alt="" /><div>PANNEAU VPS<small id="host">Orion</small></div></div>
       <nav class="nav">${NAV.map((n) => link(...n)).join('')}</nav><div class="grow"></div>
       <a class="btn sm" href="#" id="logout">Se déconnecter</a></aside>
-    <main class="main" id="main">${inner}</main>
+    <main class="main" id="main">${window.PANEL_OPEN ? '<div class="notice bad">🔓 Mode test sans mot de passe : n’importe qui connaissant l’adresse a accès à tout. À réactiver avec « npm run setup » avant d’y mettre quoi que ce soit d’important.</div>' : ''}${inner}</main>
     <nav class="mtab">${NAV.filter((n) => n[0] !== '#/journal').map(([h, ic, l]) => `<a href="${h}" class="${active === h ? 'on' : ''}"><span class="ic">${ic}</span>${l.split(' ')[0]}</a>`).join('')}</nav>
   </div>`;
   document.getElementById('logout').onclick = async (e) => { e.preventDefault(); await api('/api/logout', { method: 'POST', body: {} }).catch(() => {}); renderLogin(); };
@@ -450,7 +450,7 @@ function route() {
   return viewDashboard();
 }
 async function boot() {
-  try { await api('/api/me'); route(); } catch { renderLogin(); }
+  try { const me = await api('/api/me'); window.PANEL_OPEN = me.open; route(); } catch { renderLogin(); }
 }
 window.addEventListener('hashchange', () => { if (document.querySelector('.shell')) route(); });
 boot();
