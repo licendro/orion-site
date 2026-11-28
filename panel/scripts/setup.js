@@ -7,11 +7,12 @@ import { hashPassword, newTotpSecret, totpAt } from '../src/auth.js';
 
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
 const ask = (q) => new Promise((r) => rl.question(q, r));
-// Saisie masquée du mot de passe
+// Saisie masquée du mot de passe : rien ne s'affiche pendant la frappe (comme sudo)
 const askHidden = (q) => new Promise((resolve) => {
+  process.stdout.write(`${q}(rien ne s’affiche, c’est normal) `);
   const write = rl._writeToOutput;
-  rl._writeToOutput = (s) => { if (s.includes(q)) write.call(rl, s); else write.call(rl, s.replace(/[^\r\n]/g, '•')); };
-  rl.question(q, (a) => { rl._writeToOutput = write; process.stdout.write('\n'); resolve(a); });
+  rl._writeToOutput = () => {};
+  rl.question('', (a) => { rl._writeToOutput = write; process.stdout.write('\n'); resolve(a); });
 });
 
 const c = config();
