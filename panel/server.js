@@ -25,7 +25,7 @@ import * as stats from './src/stats.js';
 const run = promisify(execFile);
 const PUBLIC = new URL('./public/', import.meta.url).pathname;
 const c0 = config();
-if (!c0.auth.hash && !c0.auth.disabled) { console.error('Panneau non configuré : lance d’abord « npm run setup ».'); process.exit(1); }
+if (!c0.auth.hash && !c0.auth.disabled && !(c0.auth.codeOnly && c0.auth.totp)) { console.error('Panneau non configuré : lance d’abord « npm run setup ».'); process.exit(1); }
 
 const app = Fastify({ trustProxy: '127.0.0.1', bodyLimit: 1024 * 1024 });
 app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: 100 * 1024 * 1024 }, (req, body, done) => done(null, body));
@@ -61,6 +61,7 @@ app.get('/assets/:file', (req, reply) => {
 });
 
 // ---------- Connexion ----------
+app.get('/api/login-mode', async () => ({ codeOnly: !!config().auth.codeOnly }));
 app.post('/api/login', async (req, reply) => {
   const r = login(req.body || {}, req.ip);
   if (r.error) { audit('connexion.echec', req.ip); return fail(reply, r.error, 401); }

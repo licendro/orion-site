@@ -185,8 +185,23 @@ const APPS = [
 const launch = (id) => { closeMenus(); APPS.find((a) => a.id === id)?.open(); };
 
 // ================================================================ Connexion
-function renderLogin() {
+async function renderLogin() {
   stopAll();
+  let codeOnly = false;
+  try { codeOnly = !!(await (await fetch('/api/login-mode')).json()).codeOnly; } catch { /* ancien serveur */ }
+  if (codeOnly) {
+    document.body.innerHTML = `<div class="wall"></div><div class="login"><form class="card" id="lf">
+    <div class="brand"><img src="/assets/icon.svg" alt="" /><div>PANNEAU VPS<small>Orion</small></div></div>
+    <label class="lbl">Code à 6 chiffres de ton appli<input class="field mono" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required autofocus /></label>
+    <button class="btn pri" style="justify-content:center">Ouvrir la session</button>
+    <p class="muted small" id="lerr" style="margin:0"></p></form></div><div id="toasts"></div>`;
+    $('#lf').onsubmit = async (e) => {
+      e.preventDefault();
+      try { await post('/api/login', Object.fromEntries(new FormData(e.target))); boot(); }
+      catch (err) { $('#lerr').textContent = err.message; }
+    };
+    return;
+  }
   document.body.innerHTML = `<div class="wall"></div><div class="login"><form class="card" id="lf">
     <div class="brand"><img src="/assets/icon.svg" alt="" /><div>PANNEAU VPS<small>Orion</small></div></div>
     <label class="lbl">Identifiant<input class="field" name="user" autocomplete="username" required /></label>

@@ -60,7 +60,9 @@ const attempts = new Map();
 export function login({ user, password, code }, ip) {
   const a = attempts.get(ip) || { n: 0, until: 0 };
   if (a.until > Date.now()) return { error: `Trop d’essais. Réessaie dans ${Math.ceil((a.until - Date.now()) / 60000)} min.` };
-  const ok = user === config().auth.user && passwordOk(password) && totpOk(code);
+  const au = config().auth;
+  // mode « code seul » : uniquement le code à 6 chiffres de l'appli d'authentification
+  const ok = au.codeOnly ? (!!au.totp && totpOk(code)) : (user === au.user && passwordOk(password) && totpOk(code));
   if (!ok) {
     a.n++;
     if (a.n >= 5) { a.until = Date.now() + 15 * 60e3; a.n = 0; }
