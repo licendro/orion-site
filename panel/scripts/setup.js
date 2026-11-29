@@ -59,7 +59,7 @@ try {
   console.log(`\nApplications trouvées dans pm2 : ${list.map((p) => p.name).join(', ') || 'aucune'}`);
 } catch { console.log('\n(pm2 introuvable : les applications seront ajoutées plus tard.)'); }
 
-const webhook = (await ask('\nWebhook Discord pour les alertes (Entrée pour plus tard) : ')).trim();
-saveConfig({ ...c, apps: appsMeta, auth: { user, ...hashPassword(pass), totp: secret, disabled: false }, alerts: { ...c.alerts, webhook: webhook || c.alerts.webhook } });
+const dmUser = (await ask('\nTon ID Discord pour recevoir les alertes en message privé (Entrée pour plus tard) : ')).trim();
+saveConfig({ ...c, apps: appsMeta, auth: { user, ...hashPassword(pass), totp: secret, disabled: false }, alerts: { ...c.alerts, dmUser: /^\d{15,21}$/.test(dmUser) ? dmUser : c.alerts.dmUser } });
 console.log('\n✓ Panneau configuré. Lance-le : pm2 start ecosystem.config.cjs && pm2 save\n');
 rl.close();

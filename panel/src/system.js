@@ -1,5 +1,6 @@
 // État du VPS, applications pm2, actions autorisées. Aucune commande libre : uniquement des appels prévus.
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { startJob } from './run.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,6 +46,7 @@ function lastBackup() {
     return files[0] ? { name: files[0].f, at: files[0].s.mtimeMs, size: files[0].s.size, count: files.length } : null;
   } catch { return null; }
 }
+export { meminfo };
 export async function systemStats() {
   const m = meminfo();
   return {
@@ -68,6 +70,7 @@ export async function apps() {
       outLog: e.pm_out_log_path, errLog: e.pm_err_log_path, node: e.node_version, port: e.env?.PORT || null,
       label: meta[p.name]?.label || p.name, group: meta[p.name]?.group || 'Autres', url: meta[p.name]?.url || '',
       deploy: meta[p.name]?.deploy || '', self: p.name === SELF,
+      alloc: config().memory[p.name]?.mb ? config().memory[p.name].mb * 1048576 : null, lend: config().memory[p.name]?.lend !== false,
     };
   });
 }
@@ -75,50 +78,94 @@ export async function apps() {
 // Mémorisé par la surveillance : arrêts voulus (pas d'alerte) et redémarrages faits depuis le panneau
 export const intent = { stopped: new Set(), restartedAt: new Map() };
 
+// Processus restés en vie après un arrêt (ex. ancien lancement via « npm start » qui laisse next-server tourner)
+const RUNTIME = /^(node|nodejs|npm|next-server|bun|deno|python3?|java)/i;
+function leftovers(cwd, keep = new Set()) {
+  if (!cwd || cwd === '/' || cwd.length < 6) return [];
+  const out = [];
+  for (const d of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(d)) continue;
+    const pid = Number(d);
+    if (pid === process.pid || keep.has(pid)) continue;
+    try {
+      const comm = fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim();
+      if (!RUNTIME.test(comm)) continue;
+      const pcwd = fs.readlinkSync(`/proc/${pid}/cwd`);
+      if (pcwd === cwd || pcwd.startsWith(`${cwd}/`)) out.push({ pid, comm });
+    } catch { /* processus terminé entre-temps */ }
+  }
+  return out;
+}
+async function pm2Pids() {
+  try { return new Set((await apps()).map((a) => a.pid).filter(Boolean)); } catch { return new Set(); }
+}
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function killLeftovers(cwd) {
+  let list = leftovers(cwd, await pm2Pids());
+  if (!list.length) return [];
+  for (const p of list) { try { process.kill(p.pid, 'SIGTERM'); } catch { /* déjà fini */ } }
+  await wait(3000);
+  for (const p of leftovers(cwd, await pm2Pids())) { try { process.kill(p.pid, 'SIGKILL'); } catch { /* déjà fini */ } }
+  return list;
+}
+
 const NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 export async function action(name, act) {
   if (!NAME.test(name)) throw new Error('Nom d’application invalide');
   if (!['start', 'stop', 'restart', 'reload'].includes(act)) throw new Error('Action inconnue');
-  if (name === SELF && act === 'stop') throw new Error('Le panneau ne peut pas s’arrêter lui-même (utilise Cockpit ou SSH).');
+  if (name === SELF && act === 'stop') throw new Error('Le panneau ne peut pas s’arrêter lui-même.');
+  const before = (await apps()).find((a) => a.name === name);
   if (act === 'stop') intent.stopped.add(name); else { intent.stopped.delete(name); intent.restartedAt.set(name, Date.now()); }
   await run(PM2, [act, name], { timeout: 60000 });
+  let killed = [];
+  let still = null;
+  // Arrêt : on vérifie qu'il ne reste vraiment plus rien qui tourne pour cette application
+  if (act === 'stop' && before?.cwd && name !== SELF) {
+    killed = await killLeftovers(before.cwd);
+    const port = Number(before.port) || Number(String(config().apps[name]?.url || '').match(/:(\d{2,5})\b/)?.[1]) || null;
+    if (port) {
+      await wait(500);
+      const ss = await run('ss', ['-H', '-tlnp', `sport = :${port}`], { timeout: 5000 }).then((r) => r.stdout.trim()).catch(() => '');
+      if (ss) {
+        const m = ss.match(/\("([^"]+)",pid=(\d+)/);
+        still = { port, process: m?.[1] || '?', pid: m ? Number(m[2]) : null };
+      }
+    }
+  }
   await run(PM2, ['save'], { timeout: 20000 }).catch(() => {});
+  return { killed: killed.length, still };
 }
 
-// Mémoire allouée à une application : pm2 la redémarre si elle dépasse cette limite
-export async function setMemory(name, mb) {
+// RAM attribuée : contrôlée par le panneau (sans redémarrage), avec un plafond de sécurité pm2 plus haut
+// au cas où le panneau serait lui-même arrêté.
+export async function setMemory(name, mb, { lend = true } = {}) {
   if (!NAME.test(name)) throw new Error('Nom d’application invalide');
   mb = Math.round(Number(mb));
   if (!(mb >= 64 && mb <= 32768)) throw new Error('Limite entre 64 Mo et 32 Go');
-  intent.restartedAt.set(name, Date.now());
-  await run(PM2, ['restart', name, '--max-memory-restart', `${mb}M`, '--update-env'], { timeout: 60000 });
-  await run(PM2, ['save'], { timeout: 20000 }).catch(() => {});
+  const { patchConfig } = await import('./config.js');
+  patchConfig((c) => { c.memory[name] = { mb, lend: !!lend }; });
+  const a = (await apps()).find((x) => x.name === name);
+  const ceiling = Math.round(mb * (1 + (config().pool.maxLoanPct || 30) / 100) + 64);
+  // Le plafond pm2 n'est changé (= 1 redémarrage) que s'il est trop bas pour permettre les prêts, ou absent
+  if (a && name !== SELF && (!a.maxMemory || a.maxMemory < ceiling * 1048576 * 0.98 || a.maxMemory > ceiling * 1048576 * 1.5)) {
+    intent.restartedAt.set(name, Date.now());
+    await run(PM2, ['restart', name, '--max-memory-restart', `${ceiling}M`, '--update-env'], { timeout: 60000 });
+    await run(PM2, ['save'], { timeout: 20000 }).catch(() => {});
+    return { restarted: true, ceiling };
+  }
+  return { restarted: false, ceiling };
 }
 
-// ---------- Mises à jour (commande définie dans Réglages, jamais saisie librement ailleurs) ----------
-const jobs = new Map();
-export function deploy(name) {
-  const app = config().apps[name];
-  if (!app?.deploy) throw new Error('Aucune commande de mise à jour pour cette application (Réglages).');
-  return apps().then((list) => {
-    const a = list.find((x) => x.name === name);
-    const cwd = app.cwd || a?.cwd;
-    if (!cwd || !fs.existsSync(cwd)) throw new Error('Dossier de l’application introuvable');
-    const id = `${name}-${Date.now()}`;
-    const job = { id, name, cmd: app.deploy, cwd, out: '', status: 'running', started: Date.now(), ended: null, code: null };
-    jobs.set(id, job);
-    intent.restartedAt.set(name, Date.now() + 10 * 60e3); // pas d'alerte « redémarrage » pendant la mise à jour
-    const p = spawn('bash', ['-lc', app.deploy], { cwd, env: { ...process.env, FORCE_COLOR: '0' } });
-    const add = (d) => { job.out = (job.out + d.toString()).slice(-200000); };
-    p.stdout.on('data', add); p.stderr.on('data', add);
-    p.on('close', (code) => { job.status = code === 0 ? 'ok' : 'error'; job.code = code; job.ended = Date.now(); intent.restartedAt.set(name, Date.now()); });
-    setTimeout(() => { if (job.status === 'running') { p.kill('SIGTERM'); add('\n[Arrêté : plus de 15 minutes]\n'); } }, 15 * 60e3);
-    for (const [k, j] of jobs) if (j.ended && Date.now() - j.ended > 3600e3) jobs.delete(k);
-    return job;
-  });
+// ---------- Mises à jour (commande définie dans Réglages) ----------
+export async function deploy(name) {
+  const meta = config().apps[name];
+  if (!meta?.deploy) throw new Error('Aucune commande de mise à jour pour cette application (Réglages).');
+  const a = (await apps()).find((x) => x.name === name);
+  const cwd = meta.cwd || a?.cwd;
+  if (!cwd || !fs.existsSync(cwd)) throw new Error('Dossier de l’application introuvable');
+  intent.restartedAt.set(name, Date.now() + 10 * 60e3); // pas d'alerte « redémarrage » pendant la mise à jour
+  return startJob(name, [{ label: meta.deploy, cmd: 'bash', args: ['-lc', meta.deploy], cwd }], { onDone: () => intent.restartedAt.set(name, Date.now()) });
 }
-export const job = (id) => jobs.get(id);
-export const runningJobs = () => [...jobs.values()].filter((j) => j.status === 'running');
 
 // Dernier commit git de l'application (si c'est un dépôt)
 export async function gitInfo(cwd) {

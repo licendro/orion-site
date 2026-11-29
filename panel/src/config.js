@@ -18,8 +18,21 @@ export const DEFAULTS = {
     'orion-bot': { label: 'Bot Discord Orion', url: '', deploy: '', group: 'Orion' },
   },
   backupsDir: '/root/orion/backups',
-  // Alertes Discord
-  alerts: { webhook: '', memoryPct: 90, systemMemPct: 90, diskPct: 85, dailyReport: true, reportHour: 9 },
+  // Alertes : message privé Discord envoyé par le bot (jeton lu dans son .env), et/ou webhook d'un salon
+  alerts: {
+    webhook: '', dmUser: '', botEnv: '/root/orion/discord/.env', botToken: '',
+    memoryPct: 90, systemMemPct: 90, diskPct: 85, errors: true, autoRestart: true,
+    dailyReport: true, reportHour: 22,
+  },
+  // RAM attribuée à chaque application (Mo) ; « prêt » = peut prêter/emprunter temporairement
+  memory: {},
+  pool: { enabled: true, maxLoanPct: 30, minutes: 30 },
+  // Redirections de ports (iptables), réappliquées au démarrage du panneau
+  redirects: [],
+  // Compte GitHub lié (jeton personnel) et dossier où cloner les projets
+  github: { token: '', login: '', dir: '/root/projets' },
+  // Statistiques de visites (format de journal Nginx ajouté par le panneau)
+  stats: { nginxLog: '/var/log/nginx/orion-stats.log', botFile: '/root/orion/data/bot-stats.json' },
 };
 
 let cache = null;
@@ -27,9 +40,12 @@ export function config() {
   if (cache) return cache;
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { /* pas encore créé */ }
-  cache = { ...DEFAULTS, ...saved, auth: { ...DEFAULTS.auth, ...saved.auth }, alerts: { ...DEFAULTS.alerts, ...saved.alerts }, apps: saved.apps || DEFAULTS.apps };
+  cache = { ...DEFAULTS, ...saved, auth: { ...DEFAULTS.auth, ...saved.auth }, alerts: { ...DEFAULTS.alerts, ...saved.alerts }, apps: saved.apps || DEFAULTS.apps,
+    pool: { ...DEFAULTS.pool, ...saved.pool }, github: { ...DEFAULTS.github, ...saved.github }, stats: { ...DEFAULTS.stats, ...saved.stats },
+    memory: saved.memory || {}, redirects: saved.redirects || [] };
   return cache;
 }
+export function patchConfig(fn) { const c = structuredClone(config()); fn(c); return saveConfig(c); }
 export function saveConfig(next) {
   fs.mkdirSync(DATA, { recursive: true });
   const tmp = `${FILE}.tmp`;

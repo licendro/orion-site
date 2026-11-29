@@ -11,22 +11,25 @@ echo "→ Site : dépendances + construction"
 npm ci --no-audit --no-fund
 npm run build
 
-echo "→ Redémarrage du site"
-if pm2 describe orion >/dev/null 2>&1; then
-  pm2 reload orion --update-env
-else
-  PORT="${PORT:-3000}" pm2 start npm --name orion -- start
-fi
+# Anciennes installations lancées via « npm start » : npm ne transmet pas l'arrêt au vrai processus,
+# donc le site/bot continuait de tourner après « Arrêter ». On les relance directement avec node.
+for app in orion orion-bot; do
+  if pm2 jlist 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const l=JSON.parse(s.slice(s.indexOf("[")));const a=l.find(x=>x.name===process.argv[1]);process.exit(a&&/npm/.test(a.pm2_env.pm_exec_path||"")?0:1)})' "$app"; then
+    echo "→ $app : passage au lancement direct (arrêt fiable)"
+    pm2 delete "$app" >/dev/null
+  fi
+done
 
 if [ -f discord/.env ]; then
-  echo "→ Bot : dépendances + redémarrage"
+  echo "→ Bot : dépendances"
   (cd discord && npm ci --no-audit --no-fund)
-  if pm2 describe orion-bot >/dev/null 2>&1; then
-    pm2 restart orion-bot --update-env
-  else
-    (cd discord && pm2 start npm --name orion-bot -- start)
-  fi
+  echo "→ Redémarrage du site et du bot"
+  pm2 startOrReload ecosystem.config.cjs --update-env
+else
+  echo "→ Redémarrage du site"
+  pm2 startOrReload ecosystem.config.cjs --only orion --update-env
 fi
+pm2 save >/dev/null
 
 # Sauvegarde de la base chaque nuit à 4 h 15, gardée 14 jours (dossier backups/)
 if ! crontab -l 2>/dev/null | grep -q 'scripts/backup.mjs'; then

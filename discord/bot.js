@@ -1,5 +1,5 @@
 // Bot Orion (première version) : validation du règlement, rôles de notification, tickets, logs.
-// Lancer :  npm start   (en continu avec PM2 : pm2 start npm --name orion-bot -- start)
+// Lancer :  npm start   (en continu : pm2 start ../ecosystem.config.cjs --only orion-bot)
 import dotenv from 'dotenv';
 // .env du bot, puis celui du site (clé Tebex secrète, etc.) sans écraser.
 dotenv.config({ path: new URL('./.env', import.meta.url).pathname });
@@ -15,6 +15,7 @@ import { MOD_COMMANDS, createModeration } from './moderation.js';
 import { REPLY_COMMANDS, createTickets } from './tickets.js';
 import { BUG_COMMANDS, createBugs } from './bugs.js';
 import { IDEA_COMMANDS, createIdeas } from './ideas.js';
+import { createStats } from './stats.js';
 
 const CONFIG = new URL('./config.json', import.meta.url);
 const loadCfg = () => JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
@@ -45,6 +46,7 @@ const mod = createModeration({ db, getCfg: () => cfg });
 const tickets = createTickets({ client, db, getCfg: () => cfg, staffIds, isStaff });
 const bugs = createBugs({ client, db, getCfg: () => cfg, isStaff });
 const ideas = createIdeas({ client, db, getCfg: () => cfg, isStaff });
+const stats = createStats({ client, db });
 
 const COMMANDS = [
   new SlashCommandBuilder().setName('mes-scripts').setDescription('Voir les scripts Orion que tu possèdes'),
@@ -57,6 +59,7 @@ const COMMANDS = [
 client.once(Events.ClientReady, async (c) => {
   console.log(`✓ Bot connecté : ${c.user.tag}`);
   c.user.setPresence({ activities: [{ name: 'jdev-hub.fr', type: 3 }], status: 'online' });
+  stats.start();
   jobs = startJobs(client, () => cfg, { ...tickets.jobs, ...bugs.jobs, ...ideas.jobs });
   try {
     const guild = await c.guilds.fetch(process.env.GUILD_ID);
@@ -81,6 +84,7 @@ client.on(Events.GuildMemberRemove, (m) => {
 });
 
 client.on(Events.InteractionCreate, async (i) => {
+  if (!i.isAutocomplete()) stats.interaction(i);
   try {
     // Note de satisfaction : boutons envoyés en message privé à la fermeture du ticket
     if (i.isButton() && i.customId.startsWith('orion:rate:')) return tickets.rate(i);
@@ -144,6 +148,7 @@ client.on(Events.InteractionCreate, async (i) => {
     if (i.isButton() && (i.customId.startsWith('orion:ticket:') || i.customId.startsWith('orion:ai:'))) return tickets.button(i);
   } catch (e) {
     console.error('[interaction]', e);
+    stats.error();
     const msg = 'Une erreur est survenue. Préviens un membre de l’équipe.';
     if (i.deferred || i.replied) i.editReply?.(msg).catch(() => {});
     else if (!i.isAutocomplete?.()) i.reply?.(ephemeral(msg)).catch(() => {});
@@ -151,6 +156,24 @@ client.on(Events.InteractionCreate, async (i) => {
 });
 
 client.on(Events.ThreadCreate, (th, newly) => { ideas.threadCreated(th, newly).catch((e) => console.error('[idée]', e.message)); });
-client.on(Events.MessageCreate, (m) => { tickets.message(m).catch((e) => console.error('[ticket msg]', e.message)); });
+client.on(Events.MessageCreate, (m) => { if (!m.author.bot) stats.message(); tickets.message(m).catch((e) => console.error('[ticket msg]', e.message)); });
+
+// Arrêt propre : on ferme la connexion à Discord pour que le bot passe hors ligne tout de suite
+// (sinon il reste affiché « en ligne » plusieurs minutes sans répondre).
+let stopping = false;
+async function shutdown(sig) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`↓ Arrêt du bot (${sig})`);
+  setTimeout(() => process.exit(0), 5000).unref();
+  try { stats.write(); } catch { /* rien */ }
+  try { client.user?.setPresence({ status: 'invisible', activities: [] }); } catch { /* rien */ }
+  try { await client.destroy(); } catch { /* déjà fermé */ }
+  try { db.close(); } catch { /* rien */ }
+  process.exit(0);
+}
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => shutdown(sig));
+process.on('message', (m) => { if (m === 'shutdown') shutdown('pm2'); });
+process.on('unhandledRejection', (e) => { stats.error(); console.error('[erreur non gérée]', e); });
 
 client.login(process.env.DISCORD_TOKEN);
