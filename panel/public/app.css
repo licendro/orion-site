@@ -232,3 +232,4 @@ input[type=range]{accent-color:var(--acc)}
   .open-mode .win{top:24px!important}
   .banner{font-size:11px;padding:3px 10px}
 }
+@media (max-width:820px),(pointer:coarse){input.field,select.field,textarea.field{font-size:16px}} /* iPhone : évite le zoom automatique quand on touche un champ */
